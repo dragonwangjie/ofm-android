@@ -46,7 +46,9 @@ fi
 export AR="$TOOLCHAIN_BIN/llvm-ar"
 export CC="$TOOLCHAIN_BIN/${TARGET_TRIPLE}${API_LEVEL}-clang"
 export CXX="$TOOLCHAIN_BIN/${TARGET_TRIPLE}${API_LEVEL}-clang++"
-export LINK="$CXX"
+# ⚠️ 不要设 LINK/LINK_host 为 target 编译器：GYP 用 LINK 链接 host 工具
+# （如 node_js2c），设成 android clang 会把 host 工具链成 aarch64 而无法在本机跑。
+# host 工具链交给 CC_host/CXX_host，GYP 会用它们生成 host 链接。
 export CC_host="gcc"
 export CXX_host="g++"
 export AR_host="ar"
