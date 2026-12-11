@@ -24,19 +24,39 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK + NDK
-        uses: android-actions/setup-android@v3
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3 make gcc g++ build-essential
+          python3 --version
 
-      - name: Install NDK r28b
+      - name: Set up Android SDK (runner 自带)
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME" 2>/dev/null | head
+          ls "$ANDROID_HOME/cmdline-tools" 2>/dev/null || echo "no cmdline-tools"
+          command -v sdkmanager && sdkmanager --version || echo "no sdkmanager in PATH"
+
+      - name: Install cmdline-tools if missing
+        run: |
+          if ! command -v sdkmanager >/dev/null 2>&1; then
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
+            curl -fsSL -o /tmp/clt.zip \
+              "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+            unzip -q /tmp/clt.zip -d "$ANDROID_HOME/cmdline-tools"
+            mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+            echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Install NDK r28b + platform + build-tools
         run: |
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "ndk;28.2.13653185"
+          sdkmanager --install \
+            "ndk;28.2.13653185" \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
           NDK_ROOT="$ANDROID_HOME/ndk/28.2.13653185"
           echo "ANDROID_NDK=$NDK_ROOT" >> "$GITHUB_ENV"
-
-      - name: Install platform + build tools
-        run: |
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
