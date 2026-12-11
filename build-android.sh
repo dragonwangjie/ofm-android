@@ -26,6 +26,8 @@ if [[ -z "${ANDROID_NDK:-}" ]]; then
   echo "请设置 ANDROID_NDK 指向 Android NDK 根目录"
   exit 1
 fi
+# Node 的 GYP 在 android 目标下需要 ANDROID_NDK_ROOT（不是 ANDROID_NDK）
+export ANDROID_NDK_ROOT="${ANDROID_NDK_ROOT:-$ANDROID_NDK}"
 TOOLCHAIN_BIN="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
 
 # ---------------------------------------------------------------------------
@@ -49,6 +51,11 @@ export CC_host="gcc"
 export CXX_host="g++"
 export AR_host="ar"
 
+# Node 的 GYP 在 android 目标下必须从 GYP_DEFINES 里拿到 android_ndk_path，
+# 否则报 "Undefined variable android_ndk_path"。这就是 Node 官方
+# android_configure.py 注入的方式。
+export GYP_DEFINES="target_arch=$ARCH v8_target_arch=$ARCH android_target_arch=$ARCH host_os=linux OS=android android_ndk_path=$ANDROID_NDK"
+
 LIB_OUT="$BUILD_DIR/libnode-$ARCH"
 mkdir -p "$LIB_OUT"
 
@@ -65,12 +72,22 @@ pushd "$NODE_SRC"
       --prefix="$LIB_OUT"
     echo "==> make"
     make -j"$(nproc)"
+    echo "==> make install (到 prefix)"
+    make install 2>/dev/null || true
   fi
 popd
 
-cp "$NODE_SRC/out/Release/libnode.so" "$LIB_OUT/libnode.so" 2>/dev/null || true
-cp "$NODE_SRC/out/Release/libnode.a"  "$LIB_OUT/libnode.a" 2>/dev/null || true
-ls -la "$LIB_OUT" | head
+# --shared 产物位置：out/Release/libnode.so（make 后），或 prefix/lib/libnode.so（install 后）
+if [[ ! -f "$LIB_OUT/lib/libnode.so" ]]; then
+  mkdir -p "$LIB_OUT/lib"
+  cp "$NODE_SRC/out/Release/libnode.so" "$LIB_OUT/lib/libnode.so" 2>/dev/null || true
+fi
+if [[ -f "$LIB_OUT/lib/libnode.so" ]]; then
+  LIB_DIR="$LIB_OUT/lib"
+else
+  LIB_DIR="$LIB_OUT"
+fi
+ls -la "$LIB_DIR" | head
 
 # ---------------------------------------------------------------------------
 # 4. 编译 JNI 桥 ofm_bridge.so（链 libnode）
@@ -87,7 +104,7 @@ mkdir -p "$BRIDGE_OUT"
   -I"$NODE_SRC/deps/uv/include" \
   -I"$NODE_SRC/deps/v8/include" \
   "$ROOT/app/src/main/cpp/ofm_bridge.cpp" \
-  -L"$LIB_OUT" -lnode \
+  -L"$LIB_DIR" -lnode \
   -Wl,-rpath="\$ORIGIN" \
   -o "$BRIDGE_OUT/ofm_bridge.so"
 
@@ -95,7 +112,7 @@ echo "==> ofm_bridge.so:"
 ls -la "$BRIDGE_OUT/ofm_bridge.so"
 
 # libnode.so 也要放进 jniLibs，运行时 dlopen 依赖它。
-cp "$LIB_OUT/libnode.so" "$BRIDGE_OUT/libnode.so"
+cp "$LIB_DIR/libnode.so" "$BRIDGE_OUT/libnode.so"
 
 # ---------------------------------------------------------------------------
 # 5. 服务文件集 -> assets/app（从上游拉取并裁剪）
