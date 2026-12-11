@@ -4,7 +4,7 @@
 set -euo pipefail
 
 NODE_VERSION="${NODE_VERSION:-v26.13.1}"
-NDK_VERSION="${NDK_VERSION:-r28b}"
+NDK_VERSION="${NDK_VERSION:-r30}"
 ARCH="arm64"
 TARGET_TRIPLE="aarch64-linux-android"
 API_LEVEL="24"

@@ -48,14 +48,14 @@ jobs:
             echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
           fi
 
-      - name: Install NDK r28b + platform + build-tools
+      - name: Install NDK r30 + platform + build-tools
         run: |
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
           sdkmanager --install \
-            "ndk;28.2.13653185" \
+            "ndk;30.0.16248370" \
             "platforms;android-36" \
             "build-tools;36.0.0"
-          NDK_ROOT="$ANDROID_HOME/ndk/28.2.13653185"
+          NDK_ROOT="$ANDROID_HOME/ndk/30.0.16248370"
           echo "ANDROID_NDK=$NDK_ROOT" >> "$GITHUB_ENV"
 
       - name: Set up Gradle
