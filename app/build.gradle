@@ -1,0 +1,49 @@
+plugins {
+    id "com.android.application"
+    id "org.jetbrains.kotlin.android"
+}
+
+android {
+    namespace "com.ourfreemodel.app"
+    compileSdk 36
+
+    defaultConfig {
+        applicationId "com.ourfreemodel.app"
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName "3.0.3"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    androidResources {
+        // 服务文件集里的 .bin（node 占位已移除）和 .so 不压缩，
+        // 保证 assets.open 能流式读取大文件。
+        noCompress += ["so"]
+    }
+}
+
+dependencies {
+    implementation "androidx.core:core-ktx:1.15.0"
+    implementation "androidx.appcompat:appcompat:1.7.0"
+    implementation "androidx.webkit:webkit:1.12.1"
+}

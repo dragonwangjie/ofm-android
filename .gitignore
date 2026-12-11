@@ -1,0 +1,24 @@
+# Gradle / Android
+.gradle/
+build/
+app/build/
+local.properties
+*.apk
+*.aab
+
+# Node build
+.build/
+node_modules/
+
+# 服务文件集：由 CI 从上游仓库 (Ebony-Vinyl/dsh-our-free-model) 拉取并裁剪。
+# 不入库 —— 上游含第三方 OAuth 凭据，GitHub secret scanning 会拦截。
+ofm-service/
+
+# 本地数据（勿提交，含 API Key）
+**/ofm-data/
+ofm-data*/
+
+# IDE
+.idea/
+*.iml
+.vscode/
