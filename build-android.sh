@@ -61,6 +61,11 @@ export GYP_DEFINES="target_arch=$ARCH v8_target_arch=$ARCH android_target_arch=$
 LIB_OUT="$BUILD_DIR/libnode-$ARCH"
 mkdir -p "$LIB_OUT"
 
+# zlib 的 cpu_features.c 在 android 下引用 android_getCpuFeatures()，但 Node 的
+# gyp 不链接其实现。用 getauxval 的等价 stub 满足符号解析。
+CPUFEAT_O="$BUILD_DIR/cpufeatures-stub.o"
+"$CC" -c -o "$CPUFEAT_O" "$ROOT/android-cpufeatures-stub.c"
+
 pushd "$NODE_SRC"
   if [[ ! -f "$LIB_OUT/libnode.so" ]]; then
     echo "==> configure Node (android/$ARCH, shared)"
@@ -73,9 +78,10 @@ pushd "$NODE_SRC"
       --shared \
       --prefix="$LIB_OUT"
     echo "==> make"
-    make -j"$(nproc)"
+    # LDFLAGS 把 stub 对象加进最终链接，满足 android_getCpuFeatures 符号。
+    make -j"$(nproc)" LDFLAGS="$CPUFEAT_O"
     echo "==> make install (到 prefix)"
-    make install 2>/dev/null || true
+    make install LDFLAGS="$CPUFEAT_O" 2>/dev/null || true
   fi
 popd
 
