@@ -1,129 +1,155 @@
 #!/usr/bin/env bash
-# 交叉编译 Node 26 -> libnode.so (android-arm64)，编译 JNI 桥，并打进 APK assets/jniLibs。
-# 在 GitHub Actions (Ubuntu) 或装有 Android NDK 的机器上运行。
+# 交叉编译 Node 26 for android-arm64，产出可作为可执行文件的 libnode.so，
+# 放进 jniLibs/arm64-v8a/，并布置服务文件集到 assets。
+#
+# 核心思路（来自 android-code-ide 的验证方案）：
+#   Android 的 W^X 策略禁止 app 在 data 目录 exec() ELF，但 nativeLibraryDir
+#   （/data/app/<pkg>/lib/arm64/）里的 lib*.so 有执行权限。把编译出的 node
+#   可执行文件改名为 libnode.so 放进 jniLibs，app 就能直接 exec 它。
+#   因此不需要 JNI 桥 / 嵌入式 libnode。
 set -euo pipefail
 
 NODE_VERSION="${NODE_VERSION:-v26.13.1}"
-NDK_VERSION="${NDK_VERSION:-r30}"
-ARCH="arm64"
-TARGET_TRIPLE="aarch64-linux-android"
-API_LEVEL="24"
+ANDROID_API="${ANDROID_API:-29}"
+JOBS="${JOBS:-$(nproc)}"
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 BUILD_DIR="${BUILD_DIR:-$ROOT/.build}"
-mkdir -p "$BUILD_DIR"
+WORK="$BUILD_DIR/work"
+mkdir -p "$WORK"
 
 # ---------------------------------------------------------------------------
-# 1. 工具检查
+# 0. 工具检查
 # ---------------------------------------------------------------------------
 command -v curl >/dev/null || { echo "缺少 curl"; exit 1; }
 command -v unzip >/dev/null || { echo "缺少 unzip"; exit 1; }
 command -v make >/dev/null || { echo "缺少 make"; exit 1; }
-command -v java >/dev/null || { echo "缺少 java (JDK 17+)"; exit 1; }
+command -v readelf >/dev/null || { echo "缺少 readelf (binutils)"; exit 1; }
 
-# NDK 路径（可通过环境变量注入）
+# Python：node configure 拒绝 3.14+，需要 3.10-3.13
+PYTHON=""
+for p in python3.13 python3.12 python3.11 python3.10 python3; do
+  command -v "$p" >/dev/null && PYTHON="$(command -v "$p")" && break
+done
+[ -n "$PYTHON" ] || { echo "error: 需要 python3.10-3.13" >&2; exit 1; }
+echo "==> python: $PYTHON"
+
+# NDK
 if [[ -z "${ANDROID_NDK:-}" ]]; then
-  echo "请设置 ANDROID_NDK 指向 Android NDK 根目录"
-  exit 1
+  echo "请设置 ANDROID_NDK 指向 Android NDK 根目录"; exit 1
 fi
-# Node 的 GYP 在 android 目标下需要 ANDROID_NDK_ROOT（不是 ANDROID_NDK）
-export ANDROID_NDK_ROOT="${ANDROID_NDK_ROOT:-$ANDROID_NDK}"
-TOOLCHAIN_BIN="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+TOOLCHAIN="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64"
+[ -x "$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang" ] \
+  || { echo "error: 缺少 aarch64-linux-android${ANDROID_API}-clang" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
-# 2. 下载并解压 Node 源码
+# 1. 下载 Node 源码
 # ---------------------------------------------------------------------------
-NODE_SRC="$BUILD_DIR/node-$NODE_VERSION"
+NODE_SRC="$WORK/node-$NODE_VERSION"
 if [[ ! -d "$NODE_SRC" ]]; then
   echo "==> 下载 Node $NODE_VERSION"
-  curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION.tar.gz" -o "$BUILD_DIR/node.tgz"
-  tar xzf "$BUILD_DIR/node.tgz" -C "$BUILD_DIR"
+  curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION.tar.gz" -o "$WORK/node.tgz"
+  tar xzf "$WORK/node.tgz" -C "$WORK"
+  rm -f "$WORK/node.tgz"
+fi
+cd "$NODE_SRC"
+
+# ---------------------------------------------------------------------------
+# 2. Patch：禁用 V8 trap handler（修 host mksnapshot 链接失败）
+# ---------------------------------------------------------------------------
+# x64 host 面向 arm64 target 时 V8_TRAP_HANDLER_SUPPORTED 被自动置 true，
+# 但 trap-handler 源文件因 OS=android 被排除 → 链接缺 TryHandleSignal /
+# RegisterDefaultTrapHandler / v8_internal_simulator_ProbeMemory。
+TRAP_H="deps/v8/src/trap-handler/trap-handler.h"
+if ! grep -q "OFM_TRAP_HANDLER_DISABLED" "$TRAP_H"; then
+  echo "==> 禁用 V8 trap handler"
+  "$PYTHON" - "$TRAP_H" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+start = s.index("// X64 on Linux, Windows, MacOS, FreeBSD.")
+guard = s.index("#if V8_OS_ANDROID && V8_TRAP_HANDLER_SUPPORTED")
+end = s.rindex("#endif", start, guard) + len("#endif")
+s = s[:start] + (
+    "// OFM_TRAP_HANDLER_DISABLED — see build-android.sh\n"
+    "#define V8_TRAP_HANDLER_SUPPORTED false"
+) + s[end:]
+open(p, "w").write(s)
+PY
+  grep -q "OFM_TRAP_HANDLER_DISABLED" "$TRAP_H" \
+    || { echo "error: trap-handler patch 未生效" >&2; exit 1; }
 fi
 
 # ---------------------------------------------------------------------------
-# 3. 交叉编译 libnode.so
+# 3. Patch：zlib 用 getauxval 而不是 NDK cpufeatures
 # ---------------------------------------------------------------------------
-export AR="$TOOLCHAIN_BIN/llvm-ar"
-export CC="$TOOLCHAIN_BIN/${TARGET_TRIPLE}${API_LEVEL}-clang"
-export CXX="$TOOLCHAIN_BIN/${TARGET_TRIPLE}${API_LEVEL}-clang++"
-# ⚠️ 不要设 LINK/LINK_host 为 target 编译器：GYP 用 LINK 链接 host 工具
-# （如 node_js2c），设成 android clang 会把 host 工具链成 aarch64 而无法在本机跑。
-# host 工具链交给 CC_host/CXX_host，GYP 会用它们生成 host 链接。
-export CC_host="gcc"
-export CXX_host="g++"
-export AR_host="ar"
+# ARMV8_OS_ANDROID 让 zlib 调 android_getCpuFeatures()（NDK 符号未链接）。
+# 改成 ARMV8_OS_LINUX 走 getauxval(AT_HWCAP)，bionic 自 API18 提供。
+ZLIB_GYP="deps/zlib/zlib.gyp"
+if grep -q "ARMV8_OS_ANDROID" "$ZLIB_GYP"; then
+  echo "==> zlib: ARMV8_OS_ANDROID -> ARMV8_OS_LINUX"
+  sed -i "s/'ARMV8_OS_ANDROID'/'ARMV8_OS_LINUX'/g" "$ZLIB_GYP"
+fi
 
-# Node 的 GYP 在 android 目标下必须从 GYP_DEFINES 里拿到 android_ndk_path，
-# 否则报 "Undefined variable android_ndk_path"。这就是 Node 官方
-# android_configure.py 注入的方式。
-export GYP_DEFINES="target_arch=$ARCH v8_target_arch=$ARCH android_target_arch=$ARCH host_os=linux OS=android android_ndk_path=$ANDROID_NDK v8_enable_trap_handler=0"
+# ---------------------------------------------------------------------------
+# 4. Patch：host 工具链（torque/mksnapshot 必须用 host gcc 编译）
+# ---------------------------------------------------------------------------
+export CC_host="${CC_host:-gcc}"
+export CXX_host="${CXX_host:-g++}"
+export LINK_host="${LINK_host:-g++}"
+export AR_host="${AR_host:-ar}"
+echo "==> host toolchain: CC_host=$CC_host CXX_host=$CXX_host"
 
-LIB_OUT="$BUILD_DIR/libnode-$ARCH"
-mkdir -p "$LIB_OUT"
-
-# zlib 的 cpu_features.c 在 android 下引用 android_getCpuFeatures()，但 Node 的
-# gyp 不链接其实现。用 getauxval 的等价 stub 满足符号解析。
-CPUFEAT_O="$BUILD_DIR/cpufeatures-stub.o"
-"$CC" -c -o "$CPUFEAT_O" "$ROOT/android-cpufeatures-stub.c"
-
-pushd "$NODE_SRC"
-  if [[ ! -f "$LIB_OUT/libnode.so" ]]; then
-    echo "==> configure Node (android/$ARCH, shared)"
-    ./configure \
-      --dest-cpu=$ARCH \
-      --dest-os=android \
-      --openssl-no-asm \
-      --with-intl=none \
-      --cross-compiling \
-      --shared \
-      --prefix="$LIB_OUT"
-    echo "==> make"
-    # LDFLAGS 把 stub 对象加进最终链接，满足 android_getCpuFeatures 符号。
-    make -j"$(nproc)" LDFLAGS="$CPUFEAT_O"
-    echo "==> make install (到 prefix)"
-    make install LDFLAGS="$CPUFEAT_O" 2>/dev/null || true
+# ---------------------------------------------------------------------------
+# 5. configure + make
+# ---------------------------------------------------------------------------
+# 手动复刻 android_configure.py 的设置（CC/CXX/NDK、GYP_DEFINES 含 android_ndk_path），
+# 并额外加 --with-intl=none 提速减体积。
+if [[ ! -f config.gypi ]]; then
+  export CC="$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang"
+  export CXX="$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang++"
+  export AR="$TOOLCHAIN/bin/llvm-ar"
+  export GYP_DEFINES="target_arch=arm64 v8_target_arch=arm64 android_target_arch=arm64 host_os=linux OS=android android_ndk_path=$ANDROID_NDK"
+  echo "==> configure for android-$ANDROID_API/arm64"
+  # ⚠️ 不要 --shared：我们要编译完整的 node 可执行文件，改名成 libnode.so 以
+  # 获得 exec 权限；--shared 产出的是真共享库，无法 exec。
+  "$PYTHON" configure \
+    --dest-cpu=arm64 \
+    --dest-os=android \
+    --openssl-no-asm \
+    --cross-compiling \
+    --with-intl=none
+  # 快速失败：host_arch 不应是 arm64（说明 CC_host 没生效）
+  if grep -q "'host_arch': 'arm64'" config.gypi; then
+    echo "error: configure 记录 host_arch=arm64；CC_host 未生效" >&2
+    exit 1
   fi
-popd
+fi
 
-# --shared 产物位置：out/Release/libnode.so（make 后），或 prefix/lib/libnode.so（install 后）
-if [[ ! -f "$LIB_OUT/lib/libnode.so" ]]; then
-  mkdir -p "$LIB_OUT/lib"
-  cp "$NODE_SRC/out/Release/libnode.so" "$LIB_OUT/lib/libnode.so" 2>/dev/null || true
-fi
-if [[ -f "$LIB_OUT/lib/libnode.so" ]]; then
-  LIB_DIR="$LIB_OUT/lib"
-else
-  LIB_DIR="$LIB_OUT"
-fi
-ls -la "$LIB_DIR" | head
+echo "==> make -j$JOBS（耗时长）"
+make -j"$JOBS"
 
 # ---------------------------------------------------------------------------
-# 4. 编译 JNI 桥 ofm_bridge.so（链 libnode）
+# 6. 产出 libnode.so（node 可执行文件改名）
 # ---------------------------------------------------------------------------
+BIN="$NODE_SRC/out/Release/node"
+[ -f "$BIN" ] || { echo "error: 未产出 $BIN" >&2; exit 1; }
+
 BRIDGE_OUT="$ROOT/app/src/main/jniLibs/arm64-v8a"
 mkdir -p "$BRIDGE_OUT"
+install -Dm755 "$BIN" "$BRIDGE_OUT/libnode.so"
+"$TOOLCHAIN/bin/llvm-strip" "$BRIDGE_OUT/libnode.so" || true
 
-"$CXX" \
-  -shared \
-  -fPIC \
-  -std=c++17 \
-  -I"$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include" \
-  -I"$NODE_SRC/src" \
-  -I"$NODE_SRC/deps/uv/include" \
-  -I"$NODE_SRC/deps/v8/include" \
-  "$ROOT/app/src/main/cpp/ofm_bridge.cpp" \
-  -L"$LIB_DIR" -lnode \
-  -Wl,-rpath="\$ORIGIN" \
-  -o "$BRIDGE_OUT/ofm_bridge.so"
-
-echo "==> ofm_bridge.so:"
-ls -la "$BRIDGE_OUT/ofm_bridge.so"
-
-# libnode.so 也要放进 jniLibs，运行时 dlopen 依赖它。
-cp "$LIB_DIR/libnode.so" "$BRIDGE_OUT/libnode.so"
+# 验证：必须是 Android (Bionic) 链接，不能是 glibc
+if readelf -l "$BRIDGE_OUT/libnode.so" 2>/dev/null | grep -q "ld-linux-aarch64"; then
+  echo "error: 产物请求 glibc loader，无法在安卓运行" >&2; exit 1
+fi
+echo "==> libnode.so:"
+readelf -h "$BRIDGE_OUT/libnode.so" | grep -E "Class|Machine"
+ls -la "$BRIDGE_OUT/libnode.so"
 
 # ---------------------------------------------------------------------------
-# 5. 服务文件集 -> assets/app（从上游拉取并裁剪）
+# 7. 服务文件集 -> assets/app
 # ---------------------------------------------------------------------------
 SERVICE_DIR="$BUILD_DIR/ofm-service"
 bash "$ROOT/fetch-service.sh" "$SERVICE_DIR"

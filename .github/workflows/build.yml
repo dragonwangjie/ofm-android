@@ -67,8 +67,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            .build/node-v26.13.1
-            .build/libnode-*
+            .build/work
           key: node-${{ runner.os }}-v26.13.1-${{ github.sha }}
           restore-keys: |
             node-${{ runner.os }}-v26.13.1-

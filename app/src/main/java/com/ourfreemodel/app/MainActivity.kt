@@ -4,7 +4,6 @@ import android.graphics.Color
 import android.os.Bundle
 import android.view.View
 import android.webkit.CookieManager
-import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -23,8 +22,9 @@ import kotlin.concurrent.thread
 /**
  * Our Free Model 安卓壳。
  *
- * 服务代码从 assets 解压到私有目录，通过 JNI（ofm_bridge.so）在 app 进程内
- * 用 libnode.so 启动 Node 服务，再用 WebView 加载管理页面。
+ * Node 运行时以「名为 libnode.so 的 ELF 可执行文件」放在 nativeLibraryDir
+ * （/data/app/<pkg>/lib/arm64，该目录有 exec 权限），app 直接 exec 它启动服务，
+ * WebView 加载管理页面。
  */
 class MainActivity : AppCompatActivity() {
 
@@ -33,6 +33,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
 
     private val servicePort = 18900
+    private var bootstrapUrl: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,7 +89,7 @@ class MainActivity : AppCompatActivity() {
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
-                request: WebResourceRequest?
+                request: android.webkit.WebResourceRequest?
             ): Boolean = false
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -99,18 +100,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 启动流程：解压 -> 加载 JNI -> 起 Node -> 等端口 -> 登录 -> 打开页面。 */
+    /** 启动流程：解压 -> exec libnode -> 等端口 -> 登录 -> 打开页面。 */
     private fun boot() {
         thread {
             try {
                 setStatus("正在解压服务文件…")
                 val appDir = ensureExtracted()
-
-                setStatus("正在加载 Node 运行时…")
-                if (!NodeRuntime.load()) {
-                    setStatus("加载 Node 运行时失败")
-                    return@thread
-                }
 
                 setStatus("正在启动服务…")
                 startNode(appDir)
@@ -125,10 +120,8 @@ class MainActivity : AppCompatActivity() {
                 loginManagement()
 
                 setStatus("正在打开…")
-                val url = "http://127.0.0.1:$servicePort/"
-                runOnUiThread {
-                    webView.loadUrl(url)
-                }
+                val url = bootstrapUrl ?: "http://127.0.0.1:$servicePort/"
+                runOnUiThread { webView.loadUrl(url) }
             } catch (t: Throwable) {
                 t.printStackTrace()
                 setStatus("启动失败: ${t.message ?: t.javaClass.simpleName}")
@@ -137,18 +130,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setStatus(text: String) {
-        runOnUiThread {
-            statusText.text = text
-        }
+        runOnUiThread { statusText.text = text }
     }
 
     /** 把服务文件集解压到 filesDir/ofm-app，返回该目录。 */
     private fun ensureExtracted(): File {
         val appDir = File(filesDir, "ofm-app")
         val marker = File(filesDir, ".ofm-extracted-v1")
-        if (marker.exists() && appDir.exists()) {
-            return appDir
-        }
+        if (marker.exists() && appDir.exists()) return appDir
         appDir.deleteRecursively()
         appDir.mkdirs()
         extractAssetDir("app", appDir)
@@ -181,28 +170,50 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 通过 JNI 在 app 进程内启动 node 服务。
-     *
-     * argv = [node, cli.mjs, --port, 18900, --no-refresh]
-     * 环境变量（OFM_HOME、LD_LIBRARY_PATH 等）由 JNI 桥无法设置 —— 嵌入式
-     * node 继承 app 进程环境。OFM_HOME 通过 --data-dir 传给 cli.mjs。
+     * exec nativeLibraryDir 里的 libnode.so 启动服务。
+     * nativeLibraryDir（/data/app/<pkg>/lib/arm64）是唯一有 exec 权限的位置。
      */
     private fun startNode(appDir: File) {
+        val nativeLibDir = applicationInfo.nativeLibraryDir
+        val nodeBin = File(nativeLibDir, "libnode.so")
+        if (!nodeBin.exists()) {
+            throw RuntimeException("未找到 libnode.so 于 $nativeLibDir")
+        }
+
         val serviceEntry = File(appDir, "ofm-root/packages/standalone/cli.mjs")
         val dataDir = File(filesDir, "ofm-data")
 
-        // OUR_FREE_MODEL_FREE_TRANSPORT=node 无法设置环境变量（嵌入式），
-        // 但 cli.mjs 支持 --no-refresh 等参数；传输层 fallback 由代码内默认处理。
-        val argv = arrayOf(
-            "node",
+        val pb = ProcessBuilder(
+            nodeBin.absolutePath,
             serviceEntry.absolutePath,
             "--port", servicePort.toString(),
             "--data-dir", dataDir.absolutePath,
             "--no-refresh"
         )
-        val rc = NodeRuntime.nativeStartNode(argv)
-        if (rc != 0L) {
-            throw RuntimeException("nativeStartNode failed rc=$rc")
+        pb.directory(appDir)
+        val env = pb.environment()
+        env["OFM_HOME"] = dataDir.absolutePath
+        env["OUR_FREE_MODEL_FREE_TRANSPORT"] = "node"
+        env["HOME"] = filesDir.absolutePath
+        env["TMPDIR"] = cacheDir.absolutePath
+
+        pb.redirectErrorStream(true)
+        val proc = pb.start()
+
+        // 异步读 stdout，抓 bootstrap 登录链接
+        thread(isDaemon = true) {
+            try {
+                val reader = BufferedReader(proc.inputStream.reader())
+                var line: String?
+                while (true) {
+                    line = reader.readLine() ?: break
+                    System.err.println("[ofm] $line")
+                    if (bootstrapUrl == null) {
+                        val m = Regex("(http://127\\.0\\.0\\.1:\\d+/[^\\s]*)").find(line)
+                        if (m != null && m.groupValues.size > 1) bootstrapUrl = m.groupValues[1]
+                    }
+                }
+            } catch (e: Exception) { }
         }
     }
 
@@ -218,24 +229,18 @@ class MainActivity : AppCompatActivity() {
                 val code = conn.responseCode
                 conn.disconnect()
                 if (code in 200..399) return true
-            } catch (e: Exception) {
-                // 未就绪，等待
-            }
+            } catch (e: Exception) { }
             try { Thread.sleep(300) } catch (e: InterruptedException) { return false }
         }
         return false
     }
 
-    /**
-     * 用 managementKey 换管理会话，并把 cookie 注入 WebView，免去手动登录。
-     */
+    /** 用 managementKey 换管理会话，把 cookie 注入 WebView，免手动登录。 */
     private fun loginManagement() {
         val settingsFile = File(filesDir, "ofm-data/settings.json")
         if (!settingsFile.exists()) return
         val json = JSONObject(settingsFile.readText())
-        val key = json.optString("managementKey").ifEmpty {
-            json.optString("forwardKey")
-        }
+        val key = json.optString("managementKey").ifEmpty { json.optString("forwardKey") }
         if (key.isEmpty()) return
 
         val conn = URL("http://127.0.0.1:$servicePort/api/management/session")
@@ -249,10 +254,9 @@ class MainActivity : AppCompatActivity() {
         conn.disconnect()
 
         if (code !in 200..299) return
-
-        val cookieManager = CookieManager.getInstance()
-        cookieManager.setAcceptCookie(true)
-        cookieManager.setCookie("http://127.0.0.1:$servicePort", setCookies.joinToString("; "))
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        cm.setCookie("http://127.0.0.1:$servicePort", setCookies.joinToString("; "))
     }
 
     override fun onBackPressed() {
