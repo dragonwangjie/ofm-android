@@ -56,7 +56,7 @@ export AR_host="ar"
 # Node 的 GYP 在 android 目标下必须从 GYP_DEFINES 里拿到 android_ndk_path，
 # 否则报 "Undefined variable android_ndk_path"。这就是 Node 官方
 # android_configure.py 注入的方式。
-export GYP_DEFINES="target_arch=$ARCH v8_target_arch=$ARCH android_target_arch=$ARCH host_os=linux OS=android android_ndk_path=$ANDROID_NDK"
+export GYP_DEFINES="target_arch=$ARCH v8_target_arch=$ARCH android_target_arch=$ARCH host_os=linux OS=android android_ndk_path=$ANDROID_NDK v8_enable_trap_handler=0"
 
 LIB_OUT="$BUILD_DIR/libnode-$ARCH"
 mkdir -p "$LIB_OUT"
