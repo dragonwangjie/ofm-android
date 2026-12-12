@@ -12,7 +12,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 360  # 免费 runner 2 核，Node+V8 交叉编译需数小时
 
     steps:
       - name: Checkout
@@ -63,11 +63,15 @@ jobs:
         with:
           gradle-version: "9.9.2"
 
-      - name: Cache Node source
+      - name: Cache Node source + build output (支持多轮续传编译)
         uses: actions/cache@v4
         with:
-          path: .build/node-*
-          key: node-src-${{ runner.os }}-v26.13.1
+          path: |
+            .build/node-v26.13.1
+            .build/libnode-*
+          key: node-${{ runner.os }}-v26.13.1-${{ github.sha }}
+          restore-keys: |
+            node-${{ runner.os }}-v26.13.1-
 
       - name: Build libnode.so + JNI bridge
         run: bash build-android.sh
