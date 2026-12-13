@@ -113,12 +113,16 @@ if [[ ! -f config.gypi ]]; then
   echo "==> configure for android-$ANDROID_API/arm64"
   # ⚠️ 不要 --shared：我们要编译完整的 node 可执行文件，改名成 libnode.so 以
   # 获得 exec 权限；--shared 产出的是真共享库，无法 exec。
+  # --v8-disable-temporal-support：Node 的 Rust crates（Temporal/ICU4X）在交叉
+  # 编译时不区分 host/target，Linux 上 cargo 编 x86_64 会被链进 arm64，架构不兼容。
+  # 禁用 Temporal 即绕开 Rust 组件（Termux 的 nodejs 也这么编）。
   "$PYTHON" configure \
     --dest-cpu=arm64 \
     --dest-os=android \
     --openssl-no-asm \
     --cross-compiling \
-    --with-intl=none
+    --with-intl=none \
+    --v8-disable-temporal-support
   # 快速失败：host_arch 不应是 arm64（说明 CC_host 没生效）
   if grep -q "'host_arch': 'arm64'" config.gypi; then
     echo "error: configure 记录 host_arch=arm64；CC_host 未生效" >&2
