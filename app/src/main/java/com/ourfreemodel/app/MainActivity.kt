@@ -199,20 +199,29 @@ class MainActivity : AppCompatActivity() {
         env["HOME"] = filesDir.absolutePath
         env["TMPDIR"] = cacheDir.absolutePath
 
-        pb.redirectErrorStream(true)
+        // 子进程输出写日志文件（ofm.log），App 内可直接读，不依赖 logcat。
+        val logFile = File(filesDir, "ofm.log")
+        val logOut = java.io.FileOutputStream(logFile)
+        pb.redirectOutput(logOut)
+        pb.redirectError(logOut)
+
         val proc = pb.start()
 
-        // 异步读 stdout，抓 bootstrap 登录链接
+        // 后台线程消费 stdout（防管道写满阻塞 node）；同时抓 bootstrap 登录链接。
+        // node 已重定向到文件，这里直接读日志文件末尾。
         thread(isDaemon = true) {
             try {
-                val reader = BufferedReader(proc.inputStream.reader())
-                var line: String?
+                var seen = 0L
                 while (true) {
-                    line = reader.readLine() ?: break
-                    System.err.println("[ofm] $line")
+                    Thread.sleep(400)
+                    if (!proc.isAlive && bootstrapUrl != null) break
                     if (bootstrapUrl == null) {
-                        val m = Regex("(http://127\\.0\\.0\\.1:\\d+/[^\\s]*)").find(line)
-                        if (m != null && m.groupValues.size > 1) bootstrapUrl = m.groupValues[1]
+                        val txt = logFile.readText()
+                        if (txt.length > seen) {
+                            val m = Regex("(http://127\\.0\\.0\\.1:\\d+/[^\\s]*)").find(txt, seen.toInt())
+                            if (m != null && m.groupValues.size > 1) bootstrapUrl = m.groupValues[1]
+                            seen = txt.length.toLong()
+                        }
                     }
                 }
             } catch (e: Exception) { }
