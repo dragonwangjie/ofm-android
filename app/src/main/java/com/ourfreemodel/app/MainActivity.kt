@@ -192,6 +192,8 @@ class MainActivity : AppCompatActivity() {
         )
         pb.directory(appDir)
         val env = pb.environment()
+        // 让动态链接器优先在 nativeLibraryDir 找依赖（含随包分发的 libc++_shared.so）
+        env["LD_LIBRARY_PATH"] = nativeLibDir
         env["OFM_HOME"] = dataDir.absolutePath
         env["OUR_FREE_MODEL_FREE_TRANSPORT"] = "node"
         env["HOME"] = filesDir.absolutePath

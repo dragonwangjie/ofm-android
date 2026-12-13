@@ -11,6 +11,7 @@ set -euo pipefail
 
 NODE_VERSION="${NODE_VERSION:-v26.13.1}"
 ANDROID_API="${ANDROID_API:-29}"
+TARGET_TRIPLE="${TARGET_TRIPLE:-aarch64-linux-android}"
 JOBS="${JOBS:-$(nproc)}"
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -143,6 +144,16 @@ BRIDGE_OUT="$ROOT/app/src/main/jniLibs/arm64-v8a"
 mkdir -p "$BRIDGE_OUT"
 install -Dm755 "$BIN" "$BRIDGE_OUT/libnode.so"
 "$TOOLCHAIN/bin/llvm-strip" "$BRIDGE_OUT/libnode.so" || true
+
+# libnode.so 动态链接 libc++_shared.so；系统自带的版本可能与 NDK r30 不匹配，
+# 把 NDK 的 libc++_shared.so 也打包进 jniLibs，启动时经 LD_LIBRARY_PATH 命中。
+CPP_SHARED="$TOOLCHAIN/sysroot/usr/lib/${TARGET_TRIPLE}/libc++_shared.so"
+if [[ -f "$CPP_SHARED" ]]; then
+  echo "==> 附带 NDK libc++_shared.so"
+  cp "$CPP_SHARED" "$BRIDGE_OUT/libc++_shared.so"
+else
+  echo "==> 未找到 NDK libc++_shared.so（可能系统版本够用）"
+fi
 
 # 验证：必须是 Android (Bionic) 链接，不能是 glibc
 if readelf -l "$BRIDGE_OUT/libnode.so" 2>/dev/null | grep -q "ld-linux-aarch64"; then
