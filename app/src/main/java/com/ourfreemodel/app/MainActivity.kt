@@ -201,14 +201,12 @@ class MainActivity : AppCompatActivity() {
 
         // 子进程输出写日志文件（ofm.log），App 内可直接读，不依赖 logcat。
         val logFile = File(filesDir, "ofm.log")
-        val logOut = java.io.FileOutputStream(logFile)
-        pb.redirectOutput(logOut)
-        pb.redirectError(logOut)
+        pb.redirectOutput(logFile)
+        pb.redirectErrorStream(true)
 
         val proc = pb.start()
 
-        // 后台线程消费 stdout（防管道写满阻塞 node）；同时抓 bootstrap 登录链接。
-        // node 已重定向到文件，这里直接读日志文件末尾。
+        // 后台线程轮询日志文件，抓 bootstrap 登录链接。
         thread(isDaemon = true) {
             try {
                 var seen = 0L
