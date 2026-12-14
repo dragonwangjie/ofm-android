@@ -102,28 +102,37 @@ class MainActivity : AppCompatActivity() {
 
     /** 启动流程：解压 -> exec libnode -> 等端口 -> 登录 -> 打开页面。 */
     private fun boot() {
+        // 外部日志：/sdcard/Android/data/<pkg>/files/ofm.log，用户文件管理器可读
+        extLog("=== boot start ${java.util.Date()} ===")
         thread {
             try {
                 setStatus("正在解压服务文件…")
+                extLog("step: extract")
                 val appDir = ensureExtracted()
 
                 setStatus("正在启动服务…")
+                extLog("step: startNode")
                 startNode(appDir)
 
                 setStatus("等待服务就绪…")
+                extLog("step: waitForService")
                 if (!waitForService()) {
                     setStatus("服务启动超时")
+                    extLog("step: TIMEOUT waiting for service")
                     return@thread
                 }
 
                 setStatus("正在登录管理页…")
+                extLog("step: login")
                 loginManagement()
 
                 setStatus("正在打开…")
+                extLog("step: open webview")
                 val url = bootstrapUrl ?: "http://127.0.0.1:$servicePort/"
                 runOnUiThread { webView.loadUrl(url) }
             } catch (t: Throwable) {
                 t.printStackTrace()
+                extLog("step: FAILED ${t.message}")
                 setStatus("启动失败: ${t.message ?: t.javaClass.simpleName}")
             }
         }
@@ -131,6 +140,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun setStatus(text: String) {
         runOnUiThread { statusText.text = text }
+    }
+
+    /** 写诊断日志到外部存储（用户文件管理器可读），同时写私有目录。 */
+    private fun extLog(msg: String) {
+        try {
+            val f = File(getExternalFilesDir(null) ?: filesDir, "ofm.log")
+            java.io.FileOutputStream(f, true).use { it.write("$msg\n".toByteArray()) }
+            File(filesDir, "ofm.log").appendText("$msg\n")
+        } catch (e: Exception) { }
     }
 
     /** 把服务文件集解压到 filesDir/ofm-app，返回该目录。 */
@@ -176,9 +194,12 @@ class MainActivity : AppCompatActivity() {
     private fun startNode(appDir: File) {
         val nativeLibDir = applicationInfo.nativeLibraryDir
         val nodeBin = File(nativeLibDir, "libnode.so")
+        extLog("nodeBin=$nodeBin exists=${nodeBin.exists()}")
         if (!nodeBin.exists()) {
+            extLog("ERROR: libnode.so not found in $nativeLibDir")
             throw RuntimeException("未找到 libnode.so 于 $nativeLibDir")
         }
+        extLog("nodeBin.canExecute=${nodeBin.canExecute()}")
 
         val serviceEntry = File(appDir, "ofm-root/packages/standalone/cli.mjs")
         val dataDir = File(filesDir, "ofm-data")
@@ -204,7 +225,12 @@ class MainActivity : AppCompatActivity() {
         pb.redirectOutput(logFile)
         pb.redirectErrorStream(true)
 
-        val proc = pb.start()
+        val proc = try {
+            pb.start().also { extLog("exec: started pid=${it.pid()}") }
+        } catch (t: Throwable) {
+            extLog("exec FAILED: ${t.message}")
+            throw t
+        }
 
         // 后台线程轮询日志文件，抓 bootstrap 登录链接。
         thread(isDaemon = true) {
@@ -222,6 +248,13 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
+            } catch (e: Exception) { }
+        }
+
+        // 进程退出时记录退出码（诊断）
+        thread(isDaemon = true) {
+            try {
+                extLog("proc exit=${proc.waitFor()}")
             } catch (e: Exception) { }
         }
     }
