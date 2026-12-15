@@ -226,7 +226,7 @@ class MainActivity : AppCompatActivity() {
         pb.redirectErrorStream(true)
 
         val proc = try {
-            pb.start().also { extLog("exec: started pid=${it.pid()}") }
+            pb.start().also { extLog("exec: started") }
         } catch (t: Throwable) {
             extLog("exec FAILED: ${t.message}")
             throw t
