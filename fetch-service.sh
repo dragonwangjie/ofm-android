@@ -25,6 +25,7 @@ mkdir -p "$ROOT/packages"
 cp -r "$BUILD/packages/standalone"   "$ROOT/packages/standalone"
 cp -r "$BUILD/packages/market-service" "$ROOT/packages/market-service"
 cp -r "$BUILD/packages/plugin-sdk"    "$ROOT/packages/plugin-sdk"
+cp -r "$BUILD/packages/local-hub"     "$ROOT/packages/local-hub"
 cp -r "$BUILD/src"                    "$ROOT/src"
 
 # 剔除 win32 桌面引擎分片（安卓用不到，42MB）
@@ -34,5 +35,12 @@ rm -rf "$ROOT/src/engine-parts"
 find "$ROOT" -type d -name tests -prune -exec rm -rf {} +
 find "$ROOT" -type d -name test-fixtures -prune -exec rm -rf {} +
 find "$ROOT" -type f \( -name '*.test.mjs' -o -name '*.spec.mjs' \) -delete
+
+# 修补 Unicode 属性正则（Node --with-intl=none 不支持 \p{...}）
+TEXT_MJS="$ROOT/packages/local-hub/voice/text.mjs"
+if [[ -f "$TEXT_MJS" ]] && grep -q 'Extended_Pictographic' "$TEXT_MJS"; then
+  echo "==> 修补 Unicode 属性正则 (text.mjs)"
+  sed -i 's|/\[\\p{Extended_Pictographic}\\p{Emoji_Presentation}\\uFE0F\\u200D\]/gu|/[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{1F1E0}-\u{1F1FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{FE00}-\u{FE0F}\u{200D}\u{1F900}-\u{1F9FF}\u{1FA00}-\u{1FA6F}\u{1FA70}-\u{1FAFF}\u{2000}-\u{206F}\u{E0020}-\u{E007F}]/gu|' "$TEXT_MJS"
+fi
 
 echo "==> 服务文件集已生成: $(du -sh "$ROOT" | cut -f1)"
