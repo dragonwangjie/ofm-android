@@ -14,20 +14,22 @@ def patch_file(filepath):
     original = content
     
     # Common Unicode property replacements
+    # Use \u{XXXXX} format for JS regex compatibility
     replacements = {
         # Han script (CJK Unified Ideographs)
-        r'\p{Script=Han}': r'[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]',
+        r'\p{Script=Han}': '[\\u{4e00}-\\u{9fff}\\u{3400}-\\u{4dbf}\\u{f900}-\\u{faff}]',
         # Hiragana
-        r'\p{Script=Hiragana}': r'[\u3040-\u309f]',
+        r'\p{Script=Hiragana}': '[\\u{3040}-\\u{309f}]',
         # Katakana  
-        r'\p{Script=Katakana}': r'[\u30a0-\u30ff]',
+        r'\p{Script=Katakana}': '[\\u{30a0}-\\u{30ff}]',
         # General L (Letter) - broad approximation
-        r'\p{L}': r'[a-zA-Z\u0080-\uffff]',
+        r'\p{L}': '[a-zA-Z\\u{0080}-\\u{ffff}]',
         # General N (Number) - digits
-        r'\p{N}': r'[0-9\u0660-\u0669\u06f0-\u06f9]',
-        # Emoji
-        r'\p{Extended_Pictographic}': r'[\U0001F600-\U0001F64F\U0001F300-\U0001F5FF\U0001F680-\U0001F6FF]',
-        r'\p{Emoji_Presentation}': r'[\U0001F600-\U0001F64F\U0001F300-\U0001F5FF]',
+        r'\p{N}': '[0-9\\u{0660}-\\u{0669}\\u{06f0}-\\u{06f9}]',
+        # Emoji - Extended_Pictographic
+        r'\p{Extended_Pictographic}': '[\\u{1F600}-\\u{1F64F}\\u{1F300}-\\u{1F5FF}\\u{1F680}-\\u{1F6FF}]',
+        # Emoji - Emoji_Presentation
+        r'\p{Emoji_Presentation}': '[\\u{1F600}-\\u{1F64F}\\u{1F300}-\\u{1F5FF}]',
     }
     
     for pattern, replacement in replacements.items():
