@@ -105,7 +105,7 @@ echo "==> host toolchain: CC_host=$CC_host CXX_host=$CXX_host"
 # 5. configure + make
 # ---------------------------------------------------------------------------
 # 手动复刻 android_configure.py 的设置（CC/CXX/NDK、GYP_DEFINES 含 android_ndk_path），
-# 并额外加 --with-intl=none 提速减体积。
+# 并额外加 --with-intl=system-icu 提速减体积。
 if [[ ! -f config.gypi ]]; then
   export CC="$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang"
   export CXX="$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang++"
@@ -122,7 +122,7 @@ if [[ ! -f config.gypi ]]; then
     --dest-os=android \
     --openssl-no-asm \
     --cross-compiling \
-    --with-intl=none \
+    --with-intl=system-icu \
     --v8-disable-temporal-support
   # 快速失败：host_arch 不应是 arm64（说明 CC_host 没生效）
   if grep -q "'host_arch': 'arm64'" config.gypi; then
