@@ -36,23 +36,14 @@ find "$ROOT" -type d -name tests -prune -exec rm -rf {} +
 find "$ROOT" -type d -name test-fixtures -prune -exec rm -rf {} +
 find "$ROOT" -type f \( -name '*.test.mjs' -o -name '*.spec.mjs' \) -delete
 
-# 修补 Unicode 属性正则（Node --with-intl=none 不支持 \p{...}）
-# 用 Python 避免 sed 的转义问题
-TEXT_MJS="$ROOT/packages/local-hub/voice/text.mjs"
-if [[ -f "$TEXT_MJS" ]] && grep -q 'Extended_Pictographic' "$TEXT_MJS"; then
-  echo "==> 修补 Unicode 属性正则 (text.mjs)"
-  python3 -c "
-import re
-with open('$TEXT_MJS', 'r') as f:
-    content = f.read()
-# 替换 Unicode 属性正则
-old = r'/[\\p{Extended_Pictographic}\\p{Emoji_Presentation}\\uFE0F\\u200D]/gu'
-new = r'/[\\u{1F600}-\\u{1F64F}\\u{1F300}-\\u{1F5FF}\\u{1F680}-\\u{1F6FF}\\u{1F1E0}-\\u{1F1FF}\\u{2600}-\\u{26FF}\\u{2700}-\\u{27BF}\\u{FE00}-\\u{FE0F}\\u{200D}\\u{1F900}-\\u{1F9FF}\\u{1FA00}-\\u{1FA6F}\\u{1FA70}-\\u{1FAFF}\\u{2000}-\\u{206F}\\u{E0020}-\\u{E007F}]/gu'
-content = content.replace(old, new)
-with open('$TEXT_MJS', 'w') as f:
-    f.write(content)
-print('  ✓ Unicode regex patched')
-"
+# 修补所有 Unicode 属性正则（Node --with-intl=none 不支持 \p{...}）
+# 使用全面的 Python 脚本替换所有 \p{...} 为等效的 Unicode 码点范围
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -f "$SCRIPT_DIR/patch_unicode_regex.py" ]]; then
+  echo "==> 修补 Unicode 属性正则..."
+  python3 "$SCRIPT_DIR/patch_unicode_regex.py" "$ROOT"
+else
+  echo "WARNING: patch_unicode_regex.py not found, skipping Unicode regex patch"
 fi
 
 echo "==> 服务文件集已生成: $(du -sh "$ROOT" | cut -f1)"
