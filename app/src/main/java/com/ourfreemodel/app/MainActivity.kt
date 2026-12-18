@@ -12,7 +12,6 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONObject
-import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -32,8 +31,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var loading: ProgressBar
     private lateinit var statusText: TextView
 
-    private val servicePort = 18900
-    private var bootstrapUrl: String? = null
+    // 默认端口；服务端在 18900 被占用时会自动 fallback 到随机空闲端口，
+    // 实际端口从服务日志解析（bootstrapUrl）或数据目录 settings.json 读取。
+    @Volatile private var servicePort = 18900
+    @Volatile private var bootstrapUrl: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -112,13 +113,14 @@ class MainActivity : AppCompatActivity() {
 
                 setStatus("正在启动服务…")
                 extLog("step: startNode")
-                startNode(appDir)
+                val nodeProc = startNode(appDir)
 
                 setStatus("等待服务就绪…")
                 extLog("step: waitForService")
-                if (!waitForService()) {
-                    setStatus("服务启动超时")
-                    extLog("step: TIMEOUT waiting for service")
+                if (!waitForService(nodeProc)) {
+                    val tail = try { File(filesDir, "ofm.log").readText().takeLast(300) } catch (e: Exception) { "" }
+                    setStatus("服务启动失败，日志：ofm.log\n$tail")
+                    extLog("step: FAILED waiting for service; procAlive=${nodeProc.isAlive}")
                     return@thread
                 }
 
@@ -154,7 +156,7 @@ class MainActivity : AppCompatActivity() {
     /** 把服务文件集解压到 filesDir/ofm-app，返回该目录。 */
     private fun ensureExtracted(): File {
         val appDir = File(filesDir, "ofm-app")
-        val marker = File(filesDir, ".ofm-extracted-v1")
+        val marker = File(filesDir, ".ofm-extracted-v2")
         if (marker.exists() && appDir.exists()) return appDir
         appDir.deleteRecursively()
         appDir.mkdirs()
@@ -191,7 +193,7 @@ class MainActivity : AppCompatActivity() {
      * exec nativeLibraryDir 里的 libnode.so 启动服务。
      * nativeLibraryDir（/data/app/<pkg>/lib/arm64）是唯一有 exec 权限的位置。
      */
-    private fun startNode(appDir: File) {
+    private fun startNode(appDir: File): Process {
         val nativeLibDir = applicationInfo.nativeLibraryDir
         val nodeBin = File(nativeLibDir, "libnode.so")
         extLog("nodeBin=$nodeBin exists=${nodeBin.exists()}")
@@ -202,7 +204,7 @@ class MainActivity : AppCompatActivity() {
         extLog("nodeBin.canExecute=${nodeBin.canExecute()}")
 
         val serviceEntry = File(appDir, "ofm-root/packages/standalone/cli.mjs")
-        val dataDir = File(filesDir, "ofm-data")
+        val dataDir = File(File(filesDir.parentFile, "ofm-data"), "data") // 私有目录：支持 chmod 0700
 
         val pb = ProcessBuilder(
             nodeBin.absolutePath,
@@ -215,6 +217,13 @@ class MainActivity : AppCompatActivity() {
         val env = pb.environment()
         // 让动态链接器优先在 nativeLibraryDir 找依赖（含随包分发的 libc++_shared.so）
         env["LD_LIBRARY_PATH"] = nativeLibDir
+        // 插件平台的 helper 存储检查要求数据目录 mode & 63 == 0（0700）。
+        // proot/共享存储上 chmod 可能不生效，启动前检查并在日志里记录，
+        // 避免卡在「等待服务就绪」时无法定位是权限问题。
+        val ds = dataDir
+        if (!ds.exists()) ds.mkdirs()
+        if (!ds.setWritable(true, false)) extLog("WARN: dataDir setWritable(false) failed: ${ds.absolutePath}")
+        extLog("dataDir=${ds.absolutePath} exists=${ds.exists()} writable=${ds.canWrite()}")
         env["OFM_HOME"] = dataDir.absolutePath
         env["OUR_FREE_MODEL_FREE_TRANSPORT"] = "node"
         env["HOME"] = filesDir.absolutePath
@@ -232,18 +241,26 @@ class MainActivity : AppCompatActivity() {
             throw t
         }
 
-        // 后台线程轮询日志文件，抓 bootstrap 登录链接。
+        // 后台线程轮询日志文件，抓 bootstrap 登录链接，并解析实际端口。
         thread(isDaemon = true) {
             try {
                 var seen = 0L
                 while (true) {
                     Thread.sleep(400)
-                    if (!proc.isAlive && bootstrapUrl != null) break
+                    if (!proc.isAlive) {
+                        if (bootstrapUrl == null) extLog("ERROR: node process exited before printing bootstrap URL")
+                        break
+                    }
                     if (bootstrapUrl == null) {
                         val txt = logFile.readText()
                         if (txt.length > seen) {
-                            val m = Regex("(http://127\\.0\\.0\\.1:\\d+/[^\\s]*)").find(txt, seen.toInt())
-                            if (m != null && m.groupValues.size > 1) bootstrapUrl = m.groupValues[1]
+                            // 从服务输出的管理页/API 地址解析实际端口（可能因占用而 fallback）
+                            val m = Regex("(http://127\\.0\\.0\\.1:(\\d+)/[^\\s]*)").find(txt, seen.toInt())
+                            if (m != null && m.groupValues.size > 2) {
+                                bootstrapUrl = m.groupValues[1]
+                                m.groupValues[2].toIntOrNull()?.let { servicePort = it }
+                                extLog("resolved servicePort=$servicePort bootstrapUrl=$bootstrapUrl")
+                            }
                             seen = txt.length.toLong()
                         }
                     }
@@ -257,12 +274,18 @@ class MainActivity : AppCompatActivity() {
                 extLog("proc exit=${proc.waitFor()}")
             } catch (e: Exception) { }
         }
+        return proc
     }
 
-    /** 轮询等待服务端口就绪。 */
-    private fun waitForService(): Boolean {
-        val url = URL("http://127.0.0.1:$servicePort/health")
-        for (i in 0 until 150) {  // 最多 150 * 300ms = 45s
+    /**
+     * 轮询等待服务端口就绪。
+     * 端口优先用 bootstrapUrl 解析出的实际端口，其次用 servicePort（默认 18900）。
+     * 首次启动解压 76MB assets 可能较慢，超时放宽到 120 秒。
+     */
+    private fun waitForService(proc: Process? = null): Boolean {
+        for (i in 0 until 400) {  // 最多 400 * 300ms = 120s
+            val port = bootstrapUrl?.let { runCatching { URL(it).port }.getOrNull() } ?: servicePort
+            val url = URL("http://127.0.0.1:$port/health")
             try {
                 val conn = url.openConnection() as HttpURLConnection
                 conn.connectTimeout = 1000
@@ -272,6 +295,10 @@ class MainActivity : AppCompatActivity() {
                 conn.disconnect()
                 if (code in 200..399) return true
             } catch (e: Exception) { }
+            if (proc != null && !proc.isAlive) {
+                extLog("service process died during wait")
+                return false
+            }
             try { Thread.sleep(300) } catch (e: InterruptedException) { return false }
         }
         return false
@@ -279,13 +306,15 @@ class MainActivity : AppCompatActivity() {
 
     /** 用 managementKey 换管理会话，把 cookie 注入 WebView，免手动登录。 */
     private fun loginManagement() {
-        val settingsFile = File(filesDir, "ofm-data/settings.json")
+        val settingsFile = File(File(filesDir.parentFile, "ofm-data"), "data").let { File(it, "settings.json") }
         if (!settingsFile.exists()) return
         val json = JSONObject(settingsFile.readText())
         val key = json.optString("managementKey").ifEmpty { json.optString("forwardKey") }
-        if (key.isEmpty()) return
+        if (key.isEmpty()) { extLog("login: no managementKey/forwardKey in settings.json (skipped)"); return }
 
-        val conn = URL("http://127.0.0.1:$servicePort/api/management/session")
+        // 使用实际端口（可能已 fallback），避免误连 18900
+        val port = bootstrapUrl?.let { runCatching { URL(it).port }.getOrNull() } ?: servicePort
+        val conn = URL("http://127.0.0.1:$port/api/management/session")
             .openConnection() as HttpURLConnection
         conn.requestMethod = "POST"
         conn.doOutput = true
@@ -298,7 +327,7 @@ class MainActivity : AppCompatActivity() {
         if (code !in 200..299) return
         val cm = CookieManager.getInstance()
         cm.setAcceptCookie(true)
-        cm.setCookie("http://127.0.0.1:$servicePort", setCookies.joinToString("; "))
+        cm.setCookie("http://127.0.0.1:$port", setCookies.joinToString("; "))
     }
 
     override fun onBackPressed() {
