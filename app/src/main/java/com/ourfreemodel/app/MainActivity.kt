@@ -151,6 +151,12 @@ class MainActivity : AppCompatActivity() {
             java.io.FileOutputStream(f, true).use { it.write("$msg\n".toByteArray()) }
             File(filesDir, "ofm.log").appendText("$msg\n")
         } catch (e: Exception) { }
+        // 额外镜像到共享 Download，便于诊断
+        try {
+            val mf = File(android.os.Environment.getExternalStoragePublicDirectory(
+                android.os.Environment.DIRECTORY_DOWNLOADS), "ofm.log")
+            java.io.FileOutputStream(mf, true).use { it.write("$msg\n".toByteArray()) }
+        } catch (e: Exception) { }
     }
 
     /** 把服务文件集解压到 filesDir/ofm-app，返回该目录。 */
@@ -280,10 +286,10 @@ class MainActivity : AppCompatActivity() {
     /**
      * 轮询等待服务端口就绪。
      * 端口优先用 bootstrapUrl 解析出的实际端口，其次用 servicePort（默认 18900）。
-     * 首次启动解压 76MB assets 可能较慢，超时放宽到 120 秒。
+     * 首次启动解压 76MB assets + Node 首次初始化可能较慢，超时放宽到 300 秒。
      */
     private fun waitForService(proc: Process? = null): Boolean {
-        for (i in 0 until 400) {  // 最多 400 * 300ms = 120s
+        for (i in 0 until 1000) {  // 最多 1000 * 300ms = 300s
             val port = bootstrapUrl?.let { runCatching { URL(it).port }.getOrNull() } ?: servicePort
             val url = URL("http://127.0.0.1:$port/health")
             try {
