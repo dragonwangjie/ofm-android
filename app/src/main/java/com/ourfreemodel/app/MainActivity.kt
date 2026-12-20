@@ -289,6 +289,7 @@ class MainActivity : AppCompatActivity() {
      * 首次启动解压 76MB assets + Node 首次初始化可能较慢，超时放宽到 300 秒。
      */
     private fun waitForService(proc: Process? = null): Boolean {
+        val logFile = File(filesDir, "ofm.log")
         for (i in 0 until 1000) {  // 最多 1000 * 300ms = 300s
             val port = bootstrapUrl?.let { runCatching { URL(it).port }.getOrNull() } ?: servicePort
             val url = URL("http://127.0.0.1:$port/health")
@@ -304,6 +305,12 @@ class MainActivity : AppCompatActivity() {
             if (proc != null && !proc.isAlive) {
                 extLog("service process died during wait")
                 return false
+            }
+            // 每 30 次（约 9 秒）把日志尾部刷到屏幕，实时看到 node 输出
+            if (i % 30 == 0) {
+                val tail = try { logFile.readText().takeLast(400) } catch (e: Exception) { "" }
+                val alive = proc?.isAlive ?: false
+                setStatus("等待服务就绪… (${(i*300)/1000}s, node alive=$alive)\n$tail")
             }
             try { Thread.sleep(300) } catch (e: InterruptedException) { return false }
         }
