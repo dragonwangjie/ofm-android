@@ -111,6 +111,10 @@ if [[ ! -f config.gypi ]]; then
   export CXX="$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang++"
   export AR="$TOOLCHAIN/bin/llvm-ar"
   export GYP_DEFINES="target_arch=arm64 v8_target_arch=arm64 android_target_arch=arm64 host_os=linux OS=android android_ndk_path=$ANDROID_NDK"
+  # 静态链 libc++：node 运行时不依赖 libc++_shared.so（app 沙箱里 linker 可能
+  # 找不到外部 .so，导致 exec 成功但立即退出码 1 无输出）。android-code-ide
+  # 的验证方案就是这么做的。
+  export LDFLAGS="-static-libstdc++ ${LDFLAGS:-}"
   echo "==> configure for android-$ANDROID_API/arm64"
   # ⚠️ 不要 --shared：我们要编译完整的 node 可执行文件，改名成 libnode.so 以
   # 获得 exec 权限；--shared 产出的是真共享库，无法 exec。
@@ -132,7 +136,7 @@ if [[ ! -f config.gypi ]]; then
 fi
 
 echo "==> make -j$JOBS（耗时长）"
-make -j"$JOBS"
+make -j"$JOBS" LDFLAGS="-static-libstdc++ ${LDFLAGS:-}"
 
 # ---------------------------------------------------------------------------
 # 6. 产出 libnode.so（node 可执行文件改名）

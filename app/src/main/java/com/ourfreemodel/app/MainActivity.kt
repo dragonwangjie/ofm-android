@@ -233,6 +233,24 @@ class MainActivity : AppCompatActivity() {
         val serviceEntry = File(appDir, "ofm-root/packages/standalone/cli.mjs")
         val dataDir = File(File(filesDir.parentFile, "ofm-data"), "data") // 私有目录：支持 chmod 0700
 
+        // 先跑一个 node 自检（-e），确认 node 二进制本身能工作。
+        // 若 ofm.log 出现 NODE_SELFTEST_OK，则 node 正常、问题在 cli.mjs；
+        // 若没有，则是 node 二进制/运行环境问题。
+        val selftest = ProcessBuilder(
+            nodeBin.absolutePath,
+            "-e",
+            "console.log('NODE_SELFTEST_OK', process.version, process.platform, process.arch, process.execPath); console.error('NODE_SELFTEST_ERR_FD2');"
+        )
+        selftest.environment().put("LD_LIBRARY_PATH", nativeLibDir)
+        selftest.redirectErrorStream(true)
+        try {
+            val st = selftest.start()
+            val stOut = st.inputStream.bufferedReader().readText()
+            extLog("NODE_SELFTEST exit=${st.waitFor()} out=$stOut")
+        } catch (t: Throwable) {
+            extLog("NODE_SELFTEST threw: ${t.message}")
+        }
+
         val pb = ProcessBuilder(
             nodeBin.absolutePath,
             serviceEntry.absolutePath,
