@@ -74,7 +74,28 @@ class MainActivity : AppCompatActivity() {
         setContentView(root)
 
         configureWebView()
+        requestStoragePermissionForLog()
         boot()
+    }
+
+    /** Android 11+ 请求 MANAGE_EXTERNAL_STORAGE（用于把诊断日志写到 Download）。 */
+    private fun requestStoragePermissionForLog() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                if (!android.os.Environment.isExternalStorageManager()) {
+                    val intent = android.content.Intent(
+                        android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        android.net.Uri.parse("package:$packageName")
+                    )
+                    runCatching { startActivity(intent) }
+                }
+            } else {
+                if (checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), 1)
+                }
+            }
+        } catch (e: Exception) { }
     }
 
     @android.annotation.SuppressLint("SetJavaScriptEnabled")
