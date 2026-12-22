@@ -274,9 +274,9 @@ class MainActivity : AppCompatActivity() {
         env["HOME"] = filesDir.absolutePath
         env["TMPDIR"] = cacheDir.absolutePath
 
-        // 子进程输出写日志文件（ofm.log），App 内可直接读，不依赖 logcat。
+        // 子进程输出用读流捕获（不重定向文件——快速崩溃时文件重定向可能丢输出），
+        // 全部打进 extLog，确保 cli.mjs 的 stderr 一定能被看到。
         val logFile = File(filesDir, "ofm.log")
-        pb.redirectOutput(logFile)
         pb.redirectErrorStream(true)
 
         val proc = try {
@@ -286,27 +286,20 @@ class MainActivity : AppCompatActivity() {
             throw t
         }
 
-        // 后台线程轮询日志文件，抓 bootstrap 登录链接，并解析实际端口。
+        // 主动读子进程输出流，逐行写 extLog + 抓 bootstrap URL
         thread(isDaemon = true) {
             try {
-                var seen = 0L
+                val reader = proc.inputStream.bufferedReader()
+                var line: String?
                 while (true) {
-                    Thread.sleep(400)
-                    if (!proc.isAlive) {
-                        if (bootstrapUrl == null) extLog("ERROR: node process exited before printing bootstrap URL")
-                        break
-                    }
+                    line = reader.readLine() ?: break
+                    extLog("[node] $line")
                     if (bootstrapUrl == null) {
-                        val txt = logFile.readText()
-                        if (txt.length > seen) {
-                            // 从服务输出的管理页/API 地址解析实际端口（可能因占用而 fallback）
-                            val m = Regex("(http://127\\.0\\.0\\.1:(\\d+)/[^\\s]*)").find(txt, seen.toInt())
-                            if (m != null && m.groupValues.size > 2) {
-                                bootstrapUrl = m.groupValues[1]
-                                m.groupValues[2].toIntOrNull()?.let { servicePort = it }
-                                extLog("resolved servicePort=$servicePort bootstrapUrl=$bootstrapUrl")
-                            }
-                            seen = txt.length.toLong()
+                        val m = Regex("(http://127\\.0\\.0\\.1:(\\d+)/[^\\s]*)").find(line)
+                        if (m != null && m.groupValues.size > 2) {
+                            bootstrapUrl = m.groupValues[1]
+                            m.groupValues[2].toIntOrNull()?.let { servicePort = it }
+                            extLog("resolved servicePort=$servicePort bootstrapUrl=$bootstrapUrl")
                         }
                     }
                 }
