@@ -231,6 +231,10 @@ class MainActivity : AppCompatActivity() {
         extLog("nodeBin.canExecute=${nodeBin.canExecute()}")
 
         val serviceEntry = File(appDir, "ofm-root/packages/standalone/cli.mjs")
+        val serviceMjs = File(appDir, "ofm-root/packages/standalone/service.mjs")
+        extLog("cli.mjs exists=${serviceEntry.exists()} size=${if (serviceEntry.exists()) serviceEntry.length() else -1}")
+        extLog("service.mjs exists=${serviceMjs.exists()} size=${if (serviceMjs.exists()) serviceMjs.length() else -1}")
+        extLog("appDir=${appDir.absolutePath} exists=${appDir.exists()}")
         val dataDir = File(File(filesDir.parentFile, "ofm-data"), "data") // 私有目录：支持 chmod 0700
 
         // 先跑一个 node 自检（-e），确认 node 二进制本身能工作。
@@ -249,6 +253,25 @@ class MainActivity : AppCompatActivity() {
             extLog("NODE_SELFTEST exit=${st.waitFor()} out=$stOut")
         } catch (t: Throwable) {
             extLog("NODE_SELFTEST threw: ${t.message}")
+        }
+
+        // 第二个自检：import cli.mjs 看模块图能否加载（不运行，只验证依赖完整）。
+        val cliPath = serviceEntry.absolutePath
+        val impJs = "import('file://' + process.argv[1]).then(()=>console.log('CLI_IMPORT_OK')).catch(e=>{console.error('CLI_IMPORT_FAIL', e && e.stack ? e.stack : String(e)); process.exit(7)})"
+        val impTest = ProcessBuilder(
+            nodeBin.absolutePath,
+            "-e",
+            impJs,
+            cliPath
+        )
+        impTest.environment().put("LD_LIBRARY_PATH", nativeLibDir)
+        impTest.redirectErrorStream(true)
+        try {
+            val it = impTest.start()
+            val itOut = it.inputStream.bufferedReader().readText()
+            extLog("CLI_IMPORT exit=${it.waitFor()} out=$itOut")
+        } catch (t: Throwable) {
+            extLog("CLI_IMPORT threw: ${t.message}")
         }
 
         val pb = ProcessBuilder(
