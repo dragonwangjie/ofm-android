@@ -36,14 +36,8 @@ find "$ROOT" -type d -name tests -prune -exec rm -rf {} +
 find "$ROOT" -type d -name test-fixtures -prune -exec rm -rf {} +
 find "$ROOT" -type f \( -name '*.test.mjs' -o -name '*.spec.mjs' \) -delete
 
-# 修补所有 Unicode 属性正则（Node --with-intl=none 不支持 \p{...}）
-# 使用全面的 Python 脚本替换所有 \p{...} 为等效的 Unicode 码点范围
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [[ -f "$SCRIPT_DIR/patch_unicode_regex.py" ]]; then
-  echo "==> 修补 Unicode 属性正则..."
-  python3 "$SCRIPT_DIR/patch_unicode_regex.py" "$ROOT"
-else
-  echo "WARNING: patch_unicode_regex.py not found, skipping Unicode regex patch"
-fi
+# 不再修补 Unicode 属性正则：patch 脚本把 \p{...} 换成 \u{...} 范围，
+# 而 \u{} 在此 node/V8 的正则引擎里会报 "Lone quantifier brackets"。
+# 改为 node 用带 ICU 的 intl 配置（system-icu），原生支持 \p{...}。
 
 echo "==> 服务文件集已生成: $(du -sh "$ROOT" | cut -f1)"

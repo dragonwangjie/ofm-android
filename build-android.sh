@@ -104,9 +104,11 @@ echo "==> host toolchain: CC_host=$CC_host CXX_host=$CXX_host"
 # ---------------------------------------------------------------------------
 # 5. configure + make
 # ---------------------------------------------------------------------------
-# 手动复刻 android_configure.py 的设置（CC/CXX/NDK、GYP_DEFINES 含 android_ndk_path），
-# 并额外加 --with-intl=system-icu 提速减体积。
-if [[ ! -f config.gypi ]]; then
+# 手动复刻 android_configure.py 的设置（CC/CXX/NDK、GYP_DEFINES 含 android_ndk_path）。
+# 用 --with-intl=full-icu：服务代码的正则依赖 \p{...}（Unicode 属性），
+# 需要 ICU 的完整数据；small-icu/none 不支持，system-icu 依赖系统 libicu
+# 可能版本不匹配。full-icu 静态编 ICU，最稳。
+if [[ ! -f config.gypi ]] || ! grep -q "full-icu" config.gypi; then
   export CC="$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang"
   export CXX="$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang++"
   export AR="$TOOLCHAIN/bin/llvm-ar"
@@ -126,7 +128,7 @@ if [[ ! -f config.gypi ]]; then
     --dest-os=android \
     --openssl-no-asm \
     --cross-compiling \
-    --with-intl=system-icu \
+    --with-intl=full-icu \
     --v8-disable-temporal-support
   # 快速失败：host_arch 不应是 arm64（说明 CC_host 没生效）
   if grep -q "'host_arch': 'arm64'" config.gypi; then
