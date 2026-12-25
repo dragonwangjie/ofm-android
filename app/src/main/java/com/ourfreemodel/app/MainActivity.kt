@@ -35,6 +35,7 @@ class MainActivity : AppCompatActivity() {
     // 实际端口从服务日志解析（bootstrapUrl）或数据目录 settings.json 读取。
     @Volatile private var servicePort = 18900
     @Volatile private var bootstrapUrl: String? = null
+    @Volatile private var nodeProcess: Process? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -128,6 +129,10 @@ class MainActivity : AppCompatActivity() {
         extLog("=== boot start ${java.util.Date()} ===")
         thread {
             try {
+                // 清理上次残留的 node 服务进程（App 被滑动关闭时 onDestroy 不保证执行）
+                extLog("step: killStale")
+                killStaleNode()
+
                 setStatus("正在解压服务文件…")
                 extLog("step: extract")
                 val appDir = ensureExtracted()
@@ -135,6 +140,7 @@ class MainActivity : AppCompatActivity() {
                 setStatus("正在启动服务…")
                 extLog("step: startNode")
                 val nodeProc = startNode(appDir)
+                nodeProcess = nodeProc
 
                 setStatus("等待服务就绪…")
                 extLog("step: waitForService")
@@ -163,6 +169,48 @@ class MainActivity : AppCompatActivity() {
 
     private fun setStatus(text: String) {
         runOnUiThread { statusText.text = text }
+    }
+
+    /**
+     * 杀掉上次残留的 node 服务进程（App 被滑动关闭 / 崩溃时 onDestroy 不保证执行，
+     * 残留进程占着数据目录锁和端口，导致下次启动失败）。
+     * 遍历 /proc 找 cmdline 含 libnode.so 的进程（同 uid，可杀）。
+     */
+    private fun killStaleNode() {
+        try {
+            val myUid = android.os.Process.myUid()
+            var killed = 0
+            for (pidFile in java.io.File("/proc").listFiles() ?: emptyArray()) {
+                val name = pidFile.name
+                if (!name.all { it.isDigit() }) continue
+                val pid = name.toIntOrNull() ?: continue
+                if (pid == android.os.Process.myPid()) continue
+                val cmdline = java.io.File(pidFile, "cmdline")
+                if (!cmdline.canRead()) continue
+                try {
+                    val cmd = cmdline.readText().trim('\u0000', '\n')
+                    if (cmd.contains("libnode.so")) {
+                        android.os.Process.killProcess(pid)
+                        killed++
+                    }
+                } catch (e: Exception) { }
+            }
+            extLog("killStale: killed=$killed")
+        } catch (t: Throwable) {
+            extLog("killStale: err ${t.message}")
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        // 主动杀 node 进程，避免残留占用数据目录/端口
+        try {
+            nodeProcess?.destroy()
+            nodeProcess?.waitFor()
+            extLog("onDestroy: node process killed")
+        } catch (e: Exception) {
+            try { nodeProcess?.destroyForcibly() } catch (e2: Exception) { }
+        }
     }
 
     /** 写诊断日志到外部存储（用户文件管理器可读），同时写私有目录。 */
